@@ -13,18 +13,20 @@ const MAX_HEIGHT = 480
 // wide and then scaled down to fit
 const MIN_DRAWN_WIDTH = 420
 const HOUR = 60 * 60 * 1000
-const LOCAL_TIME = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/Denver',
-  weekday: 'short',
-  hour: 'numeric',
-  minute: '2-digit',
-  timeZoneName: 'short',
-})
+const localTime = (options) =>
+  new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', hour: 'numeric', minute: '2-digit', ...options })
+const LOCAL_START = localTime({ weekday: 'short' })
+const LOCAL_END = localTime({ timeZoneName: 'short' })
 
-// GFA shows the forecast for the current UTC hour
-function validTimeLabel(hour) {
-  const zulu = String(new Date(hour).getUTCHours()).padStart(2, '0') + '00Z'
-  return `Forecast valid ${zulu} \u00b7 ${LOCAL_TIME.format(hour)}`
+// GFA has a separate forecast for every hour and shows the one for the current UTC hour,
+// so each is on screen from its valid time until the next hour
+function validPeriod(hour) {
+  const h = new Date(hour).getUTCHours()
+  const zulu = (n) => String(n).padStart(2, '0') + '00'
+  return {
+    zulu: `${zulu(h)}\u2013${zulu(h + 1)}Z`,
+    local: `${LOCAL_START.format(hour)} \u2013 ${LOCAL_END.format(hour + HOUR)}`,
+  }
 }
 
 function gfaUrl({ path, center, zoom, level, embed }) {
@@ -77,6 +79,7 @@ export default function WindsAloft({ path, bounds, routeName }) {
   const height = width ? Math.min(MAX_HEIGHT, Math.round(width * 1.3)) : MAX_HEIGHT
   const view = width ? fit(bounds, drawnWidth, height / scale) : null
   const src = view && gfaUrl({ path, level, embed: true, ...view })
+  const period = hour > 0 && validPeriod(hour)
 
   return (
     <div>
@@ -99,7 +102,12 @@ export default function WindsAloft({ path, bounds, routeName }) {
       </div>
 
       <div className="text-xs font-semibold text-gray-700 mb-2 min-h-4">
-        {hour > 0 && validTimeLabel(hour)}
+        {period && (
+          <>
+            Forecast valid {period.zulu}{' '}
+            <span className="whitespace-nowrap font-normal text-gray-500">({period.local})</span>
+          </>
+        )}
       </div>
 
       <div
