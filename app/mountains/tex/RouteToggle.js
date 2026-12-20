@@ -1,6 +1,7 @@
 'use client'
 import { useState, useEffect } from 'react'
 import { useRoute } from './RouteContext'
+import WindsAloft from '../../components/WindsAloft'
 import RouteMap from './RouteMap'
 
 const DATA = {
@@ -204,4 +205,21 @@ export default function RouteToggle() {
       </div>
     </div>
   )
+}
+
+// The line drawn on the winds aloft map for each route (GFA identifiers)
+const MAP_ROUTES = {
+  south: {
+    path: 'KLMO.KBJC.3932N10504W.3927N10528W.3928N10540W.VPKEN.VPTTC.KAEJ.VPNCH.3830N10620W.KGUC.KMTJ.ETL.KTEX',
+    bounds: [37.954, -108.259, 40.164, -105.067],
+  },
+  north: {
+    path: 'KLMO.VPROL.K20V.KEGE.VPCTN.KMTJ.ETL.KTEX',
+    bounds: [37.954, -108.259, 40.164, -105.164],
+  },
+}
+
+export function RouteWinds() {
+  const { route } = useRoute()
+  return <WindsAloft {...MAP_ROUTES[route]} routeName={route} />
 }

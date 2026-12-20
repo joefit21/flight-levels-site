@@ -1,184 +1,153 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-// Colorado routes: show times in mountain local regardless of where the
-// viewer is planning from, since that's the time zone they'll be flying in.
-const TZ = 'America/Denver'
-const SHOW_LEVELS = [9000, 12000, 18000]
+// Winds aloft come from the Aviation Weather Center's GFA map, with our route drawn on it.
+// The URL settings below are not documented by NOAA. If the map or the route line stops
+// appearing, compare with a fresh permalink from https://aviationweather.gov/gfa/
+const LEVELS = [
+  { value: 120, label: '12,000 ft' },
+  { value: 150, label: '15,000 ft' },
+]
+const MAX_HEIGHT = 480
+// GFA's title and time stamp don't shrink, so on a phone the map is drawn at least this
+// wide and then scaled down to fit
+const MIN_DRAWN_WIDTH = 420
+const HOUR = 60 * 60 * 1000
+const LOCAL_TIME = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Denver',
+  weekday: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+  timeZoneName: 'short',
+})
 
-function timeLabel(iso, withZone = false) {
-  if (!iso) return null
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone: TZ,
-    hour: 'numeric',
-    minute: '2-digit',
-    ...(withZone ? { timeZoneName: 'short' } : {}),
-  }).format(new Date(iso))
+// GFA shows the forecast for the current UTC hour
+function validTimeLabel(hour) {
+  const zulu = String(new Date(hour).getUTCHours()).padStart(2, '0') + '00Z'
+  return `Forecast valid ${zulu} \u00b7 ${LOCAL_TIME.format(hour)}`
 }
 
-function dayLabel(iso) {
-  if (!iso) return null
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone: TZ,
-    weekday: 'short',
-  }).format(new Date(iso))
-}
-
-function windText(wind) {
-  if (!wind) return '–'
-  if (wind.lightVariable) return 'Light & variable'
-  const dir = String(wind.direction).padStart(3, '0')
-  return `${dir}° @ ${wind.speed} kt`
-}
-
-function WindCell({ wind }) {
-  if (!wind) {
-    return <div className="font-mono text-xs text-gray-300">–</div>
-  }
+function gfaUrl({ path, center, zoom, level, embed }) {
   return (
-    <div>
-      <div className="font-mono text-xs text-gray-700">{windText(wind)}</div>
-      {wind.temp !== null && (
-        <div className="font-mono text-[11px] text-gray-400">
-          {wind.temp > 0 ? '+' : ''}
-          {wind.temp}&deg;C
-        </div>
-      )}
-    </div>
+    'https://aviationweather.gov/gfa/?tab=winds' +
+    `&center=${center}&zoom=${zoom}&level=${level}` +
+    // VFR sectional with wind barbs only: opacity 0 hides the speed shading but keeps the altitude label
+    '&basemap=vfrChart&layers=weather,windbarb&weatheropacity=0&windbarbdensity=-1' +
+    `&mapLayers=basicMap,fltpath&fltpathpath=${path}` +
+    (embed ? '&gui=0' : '')
   )
 }
 
-export default function WindsAloft({ stations = ['DEN', 'GJT'], labels = {} }) {
-  const [data, setData] = useState(null)
-  const [status, setStatus] = useState('loading')
-  const [selected, setSelected] = useState(0)
+// Largest whole zoom level at which the route fits in the box
+function fit([south, west, north, east], width, height) {
+  const y = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
+  const zoomX = Math.log2(((width - 40) * 360) / (256 * (east - west)))
+  const zoomY = Math.log2(((height - 80) * 2 * Math.PI) / (256 * (y(north) - y(south))))
+  return {
+    zoom: Math.max(6, Math.min(10, Math.floor(Math.min(zoomX, zoomY)))),
+    center: `${((south + north) / 2).toFixed(2)},${((west + east) / 2).toFixed(2)}`,
+  }
+}
+
+export default function WindsAloft({ path, bounds, routeName }) {
+  const [level, setLevel] = useState(LEVELS[0].value)
+  const [width, setWidth] = useState(0)
+  const [unlocked, setUnlocked] = useState(false)
+  const [hour, setHour] = useState(0)
+  const box = useRef(null)
 
   useEffect(() => {
-    let cancelled = false
-    fetch(`/api/winds?stations=${stations.join(',')}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('bad response')
-        return res.json()
-      })
-      .then((json) => {
-        if (cancelled) return
-        setData(json)
-        setStatus('ready')
-      })
-      .catch(() => {
-        if (!cancelled) setStatus('error')
-      })
+    setWidth(box.current.clientWidth)
+  }, [])
+
+  // Follow the clock, so a page left open reloads the map when the forecast hour changes
+  useEffect(() => {
+    const update = () => setHour(Math.floor(Date.now() / HOUR) * HOUR)
+    update()
+    const timer = setInterval(update, 15000)
+    document.addEventListener('visibilitychange', update)
     return () => {
-      cancelled = true
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', update)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stations.join(',')])
+  }, [])
 
-  if (status === 'loading') {
-    return (
-      <div className="border border-gray-200 rounded-md px-3 py-4 text-xs text-gray-500">
-        Fetching winds aloft&hellip;
-      </div>
-    )
-  }
-
-  if (status === 'error' || !data?.periods?.length) {
-    return (
-      <div className="border border-gray-200 rounded-md px-3 py-4 text-xs text-gray-500">
-        Winds aloft unavailable right now.{' '}
-        <a
-          href="https://aviationweather.gov/data/windtemp/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-[#1d4ed8] hover:underline"
-        >
-          Check aviationweather.gov &#8599;
-        </a>
-      </div>
-    )
-  }
-
-  const period = data.periods[Math.min(selected, data.periods.length - 1)]
+  const drawnWidth = Math.max(width, MIN_DRAWN_WIDTH)
+  const scale = width / drawnWidth
+  const height = width ? Math.min(MAX_HEIGHT, Math.round(width * 1.3)) : MAX_HEIGHT
+  const view = width ? fit(bounds, drawnWidth, height / scale) : null
+  const src = view && gfaUrl({ path, level, embed: true, ...view })
 
   return (
     <div>
-      {/* Period toggle, labelled by the local window each forecast covers */}
-      <div className="flex gap-2 mb-3" role="tablist" aria-label="Forecast period">
-        {data.periods.map((p, i) => {
-          const start = timeLabel(p.useStart)
-          const end = timeLabel(p.useEnd)
-          return (
-            <button
-              key={p.fcst}
-              type="button"
-              role="tab"
-              aria-selected={selected === i}
-              onClick={() => setSelected(i)}
-              className={`flex-1 text-xs font-semibold px-2 py-2 rounded-lg border transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                selected === i
-                  ? 'bg-[#1d4ed8] text-white border-[#1d4ed8]'
-                  : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300'
-              }`}
-            >
-              {start && end ? `${start} – ${end}` : `${p.fcst} hr`}
-              <span className={`block font-normal ${selected === i ? 'text-blue-200' : 'text-gray-400'}`}>
-                {dayLabel(p.useStart)}
-              </span>
-            </button>
-          )
-        })}
+      <div className="flex gap-2 mb-3" role="group" aria-label="Altitude">
+        {LEVELS.map((l) => (
+          <button
+            key={l.value}
+            type="button"
+            aria-pressed={level === l.value}
+            onClick={() => setLevel(l.value)}
+            className={`flex-1 text-xs font-semibold px-2 py-2 rounded-lg border transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+              level === l.value
+                ? 'bg-[#1d4ed8] text-white border-[#1d4ed8]'
+                : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300'
+            }`}
+          >
+            {l.label}
+          </button>
+        ))}
       </div>
 
-      <div className="border border-gray-200 rounded-md overflow-hidden">
-        <div className="bg-gray-50 px-3 py-2 border-b border-gray-200">
-          <div className="text-xs text-gray-600">
-            Valid{' '}
-            <span className="font-semibold text-gray-800">{timeLabel(period.validAt, true)}</span>
-            {period.useStart && period.useEnd && (
-              <>
-                {' '}&middot; for use {timeLabel(period.useStart)} &ndash;{' '}
-                {timeLabel(period.useEnd, true)}
-              </>
-            )}
-          </div>
-        </div>
+      <div className="text-xs font-semibold text-gray-700 mb-2 min-h-4">
+        {hour > 0 && validTimeLabel(hour)}
+      </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left">
-            <thead>
-              <tr className="border-b border-gray-100">
-                <th className="text-xs font-semibold text-gray-400 uppercase tracking-wide px-3 py-2">
-                  Station
-                </th>
-                {SHOW_LEVELS.map((lvl) => (
-                  <th
-                    key={lvl}
-                    className="text-xs font-semibold text-gray-400 uppercase tracking-wide px-3 py-2 whitespace-nowrap"
-                  >
-                    {lvl.toLocaleString()} ft
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {stations.map((id) => (
-                <tr key={id} className="border-b border-gray-50 last:border-0">
-                  <td className="px-3 py-2 align-top">
-                    <div className="font-mono text-xs font-semibold text-gray-700">{id}</div>
-                    {labels[id] && (
-                      <div className="text-[11px] text-gray-400">{labels[id]}</div>
-                    )}
-                  </td>
-                  {SHOW_LEVELS.map((lvl) => (
-                    <td key={lvl} className="px-3 py-2 align-top">
-                      <WindCell wind={period.stations?.[id]?.[lvl]} />
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      <div
+        ref={box}
+        className="relative border border-gray-200 rounded-md overflow-hidden bg-gray-100"
+        style={{ height }}
+      >
+        {src && hour > 0 && (
+          // A new frame for each view and hour, so switching doesn't add to the browser's Back history
+          <iframe
+            key={`${hour} ${src}`}
+            src={src}
+            title={`Winds aloft along the ${routeName} route`}
+            sandbox="allow-scripts allow-same-origin"
+            className="block max-w-none origin-top-left"
+            style={{ width: drawnWidth, height: height / scale, transform: `scale(${scale})` }}
+          />
+        )}
+        {/* Locked until tapped, so the map doesn't swallow page scrolling on a phone */}
+        {!unlocked && (
+          <button
+            type="button"
+            onClick={() => setUnlocked(true)}
+            className="absolute inset-0 flex items-start justify-end p-2 cursor-pointer"
+          >
+            <span className="bg-white/95 border border-gray-200 rounded-full px-3 py-1 text-xs font-semibold text-gray-700">
+              Tap to move map
+            </span>
+          </button>
+        )}
+      </div>
+
+      <div className="mt-2 text-xs text-gray-500">
+        From the NOAA Aviation Weather Center. The time printed on the map is the current time, not
+        the forecast time. The line shows the general route, not a course to fly.{' '}
+        {view && (
+          <a
+            href={gfaUrl({ path, level, embed: false, ...view })}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[#1d4ed8] hover:underline"
+          >
+            See later forecast hours &#8599;
+          </a>
+        )}{' '}
+        <span className="text-gray-400">
+          (Opening that leaves this chart and route in your own GFA settings.)
+        </span>
       </div>
     </div>
   )
